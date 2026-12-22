@@ -232,8 +232,8 @@ with tab_predict:
         "The model was trained on the Olivetti Faces set: 40 people, 10 aligned "
         "64x64 photos each, taken in the early 1990s. It cannot recognise a new "
         "person, and it will not recognise you. What it can do is show how the "
-        "pipeline behaves on an image: it picks one of the 40, shows how confident "
-        "it is, and says so when the image is too far from what it was trained on."
+        "pipeline behaves on an image: it picks one of the 40, then measures the "
+        "photo against the training faces and says plainly when it is not one of them."
     )
     st.caption("Best results with a tight, frontal, evenly lit face crop, like the "
                "sample images in the Data tab.")
@@ -270,32 +270,65 @@ with tab_predict:
                 st.image(gray, caption="What the model sees", width=160)
 
             if out["unknown"]:
-                st.warning(
-                    "Not recognised. "
-                    + "; ".join(out["unknown_reasons"]).capitalize()
-                    + f". Closest guess would be person {out['person']}, but this "
-                      "image is outside what the model was trained on."
+                st.error(
+                    "**This face is not one of the 40 Olivetti people.** "
+                    + " ".join(out["unknown_reasons"])
+                )
+                st.write(
+                    f"The nearest of the 320 training faces is person "
+                    f"{out['nearest_person']}, at distance {out['distance']:.1f}. "
+                    f"{model_name} still names person {out['person']} with "
+                    f"{out['confidence'] * 100:.0f}% confidence, which is why the "
+                    "decision below does not use confidence."
                 )
             else:
                 st.success(f"Closest match: **person {out['person']}** "
                            f"({out['confidence'] * 100:.0f}% confidence)")
 
-            m1, m2, m3 = st.columns(3)
-            m1.metric("Confidence", f"{out['confidence'] * 100:.1f}%")
-            m2.metric("Distance to nearest training face", f"{out['distance']:.1f}",
-                      help=f"Flagged above {bundle['distance_threshold']:.1f}.")
-            m3.metric("Cluster", out["cluster"],
-                      help="K-Means group" + (f", mostly person {out['cluster_person']}"
-                                              if out["cluster_person"] is not None else ""))
+            # The decision in the open: each measurement, its limit, and whether
+            # it passed. Nothing hidden between the photo and the verdict.
+            decision = pd.DataFrame([
+                {"Measurement": "Distance to nearest training face",
+                 "Value": f"{out['distance']:.1f}",
+                 "Limit": f"<= {out['distance_limit']:.1f}",
+                 "Passes": "yes" if out["distance_ok"] else "no"},
+                {"Measurement": "Rebuild error from the 80 components",
+                 "Value": f"{out['residual']:.3f}",
+                 "Limit": f"<= {out['residual_limit']:.3f}",
+                 "Passes": "yes" if out["residual_ok"] else "no"},
+                {"Measurement": f"{model_name} confidence (shown, not used)",
+                 "Value": f"{out['confidence'] * 100:.1f}%",
+                 "Limit": "no limit",
+                 "Passes": "—"},
+            ])
+            st.dataframe(decision, hide_index=True, use_container_width=True)
+            st.caption(
+                "Both limits are calibrated on the 320 training faces only. The distance "
+                f"limit is the furthest any training face sits from its nearest neighbour "
+                f"({out['distance_limit']:.1f}); the rebuild limit is twice the worst rebuild "
+                f"error on a training face ({out['residual_limit']:.3f}). A photo has to pass "
+                "both, whichever model you pick."
+            )
+
+            n1, n2 = st.columns([1, 3])
+            with n1:
+                st.image(X_train[out["nearest_index"]].reshape(P.IMAGE_SIZE, P.IMAGE_SIZE),
+                         caption=f"nearest training face: person {out['nearest_person']}",
+                         width=140)
+            with n2:
+                st.metric("Cluster", out["cluster"],
+                          help="K-Means group" + (f", mostly person {out['cluster_person']}"
+                                                  if out["cluster_person"] is not None else ""))
 
             proba = pd.DataFrame({"person": out["classes"], "probability": out["proba"]})
             proba = proba.sort_values("probability", ascending=False).head(5)
             st.bar_chart(proba.set_index("person"))
 
             st.caption(
-                "A single uploaded photo is a hard case: the scaler and PCA were "
-                "fitted on aligned Olivetti faces, so a webcam photo lands far from "
-                "the training cloud and the confidence drops even for a correct guess."
+                "The bar chart is the model's own probability. KNN with k = 2 returns 100% "
+                "whenever both nearest neighbours share a person, however far away the photo "
+                "is, so it is not evidence that the face is known. The distance and rebuild "
+                "numbers above are."
             )
 
 st.divider()

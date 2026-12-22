@@ -216,11 +216,12 @@ def main():
                     "variance_kept": variance_kept},
     }
 
-    print("Calibrating the unknown-detection thresholds")
+    print("Calibrating the rejection limits from the training set")
     bundle.update(P.calibrate_thresholds(bundle, X_train, y_train))
-    print(f"  confidence per model: {bundle['confidence_thresholds']}")
-    print(f"  distance <= {bundle['distance_threshold']}, "
-          f"residual <= {bundle['reconstruction_threshold']}")
+    print(f"  distance to nearest training face <= {bundle['distance_threshold']} "
+          f"(largest leave-one-out distance on the 320 training faces)")
+    print(f"  rebuild error <= {bundle['reconstruction_threshold']} "
+          f"(twice the worst training residual)")
 
     joblib.dump(bundle, P.BUNDLE_PATH, compress=3)
     results.round(2).to_csv(os.path.join(P.ARTIFACT_DIR, "results_table.csv"), index=False)
@@ -242,7 +243,9 @@ def main():
             "distance": bundle["distance_threshold"],
             "reconstruction": bundle["reconstruction_threshold"],
             "cv_confidence_p2": round(bundle["cv_confidence_p2"], 4),
+            "loo_distance_max": round(bundle["loo_distance_max"], 2),
             "loo_distance_p99": round(bundle["loo_distance_p99"], 2),
+            "train_residual_max": round(bundle["train_residual_max"], 4),
             "train_residual_p99": round(bundle["train_residual_p99"], 4),
         },
     }

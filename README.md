@@ -41,20 +41,53 @@ that figure is a semi-supervised check, not a clean unsupervised result.
 
 It knows the 40 Olivetti people. It cannot recognise anyone else, including you.
 The scaler and PCA were fitted on aligned Olivetti faces, so an ordinary phone photo
-lands far outside the training cloud: the dashboard will answer, but it will say the
-image is not recognised, and that is the correct answer rather than a bug.
+lands far outside the training cloud: the dashboard answers, then decides whether to
+believe itself, and says "this face is not one of the 40 Olivetti people" when it
+should not.
 
-The dashboard has three guards, all calibrated on the training set only:
+Two measurements make that decision, and neither of them is the model's confidence:
 
-| Guard | Threshold | Catches |
-| :--- | :--- | :--- |
-| Confidence | per model, 2nd percentile of its own correct CV predictions | inputs the model is unsure about |
-| Distance to the nearest training face | 92.7 | blank, inverted, out-of-distribution images |
-| Reconstruction residual | 0.196 | noise, text, checkerboards, anything not face-like |
+| Measurement | Limit | Catches |
+| :--- | :---: | :--- |
+| Distance to the nearest of the 320 training faces, in PCA space | 61.8 | anyone who is not one of the 40 |
+| Rebuild error from the 80 components, RMSE in 0-1 pixel units | 0.102 | inputs that are not faces: noise, text, a checkerboard |
 
-Measured: 1 to 4 of the 80 real test images trip a guard (those are mostly the actual
-errors), and every synthetic non-face input tried (noise, solid grey, white, black,
-checkerboard) is rejected by all four models.
+Both limits come from the training set alone. **61.8** is the furthest any training
+face sits from its nearest neighbour, so it is the edge of the cloud the scaler and
+PCA were fitted to. **0.102** is twice the worst rebuild error any training face
+produced. No test image and no uploaded photo was used to choose either one.
+
+Confidence is shown and is not a gate. That is deliberate. KNN with `k = 2` and
+distance weights returns probability 1.0 whenever both nearest neighbours share a
+person, however far away the photo is, and Gaussian NB sits at 1.0 for almost
+everything. Before this change a photo of a footballer came back as
+"person 38 (100% confidence)" with a distance of 67.3, comfortably inside the old
+limit of 92.7.
+
+Measured with the limits above:
+
+- **All 80 Olivetti test images pass**, so no correct answer is thrown away, and the
+  per-model accuracy is unchanged (97.50 / 97.50 / 95.00 / 92.50).
+- **Four photos of people who are not in the set** (Messi, Ronaldo, Mbappé, Emma
+  Watson, each at two crops) land at distance 67-95 and are rejected by all four
+  models.
+- **Noise, a blank grey frame, a checkerboard, a screenshot of text and a drawn
+  cartoon face** are rejected by all four models.
+
+### What the guard does not do
+
+- It is not a face detector. It compares a 64x64 crop against 320 aligned portraits
+  from the early 1990s; it does not find a face inside a photo. The zoom slider is
+  the manual stand-in for a detector.
+- It does not check that the nearest of the 40 is the right person. It only decides
+  whether the photo is close enough to the training set to be answered at all.
+- The margin is real but not wide. The furthest real test image sits at 47.9 and the
+  closest stranger tried at 67.3; a stranger closer than 61.8 to a training face
+  would still be given a name. With 8 training images per person, that is the honest
+  limit of what this dataset supports.
+- The limits are a property of this dataset and this preprocessing, not of faces in
+  general. Change the crop, the alignment or the number of components and they have
+  to be recalibrated by `train.py`.
 
 ---
 
@@ -151,8 +184,10 @@ Blockers and quick wins, in the order they matter:
    four models and K-Means with up to 100 clusters, on every rerun. Models are now
    built once by `train.py`, saved, and loaded.
 3. **The uploaded-image path had no unknown handling.** A blank white image returned
-   "person 5, 100% confidence". There are now three calibrated guards, plus a visible
-   warning instead of a confident wrong name.
+   "person 5, 100% confidence". The decision is now made from the distance to the
+   nearest training face and the rebuild error, both calibrated on the training set,
+   and the app prints both numbers and both limits next to the verdict. Confidence is
+   displayed but is no longer a gate: KNN returns 1.0 for anyone.
 4. **Upload preprocessing.** EXIF orientation was ignored (phone photos arrived
    sideways), non-square images were stretched, and unreadable files crashed the app.
    Now: EXIF transpose, centre square crop, LANCZOS resize, a zoom slider, and a clear
