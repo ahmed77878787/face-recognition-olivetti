@@ -24,18 +24,18 @@ BUNDLE_PATH = os.path.join(ARTIFACT_DIR, "model_bundle.joblib")
 # The four supervised models, in the order the report lists them.
 MODEL_NAMES = ("Logistic Regression", "SVM (RBF)", "Gaussian NB", "KNN")
 
-# Thresholds for the "this is not one of the 40 people" decision.
-# Calibrated on the training set only by train.py; these are fallbacks.
-# The four models do not share a probability scale: Gaussian NB sits at 1.0 for
-# almost everything, SVM's Platt probabilities never rise much above 0.2 here.
-CONFIDENCE_THRESHOLDS = {
-    "Logistic Regression": 0.30,
-    "SVM (RBF)": 0.08,
-    "Gaussian NB": 0.75,
-    "KNN": 0.50,
-}
-DISTANCE_THRESHOLD = 70.0
-RECONSTRUCTION_THRESHOLD = 0.12
+# Thresholds for the "is this one of the 40 people at all" decision.
+# Calibrated on the training set only by train.py; the values here are the
+# fallbacks a bundle written before the calibration would fall back to.
+#
+# The decision is deliberately not based on model confidence. KNN with k = 2
+# and distance weights returns probability 1.0 whenever both neighbours share
+# a class, however far away the image actually is, and Gaussian NB sits at 1.0
+# for almost everything. Confidence answers "which of the 40 is nearest"; it
+# cannot answer "is this one of the 40", which is the question that matters for
+# a photo of someone else.
+DISTANCE_THRESHOLD = 61.8
+RECONSTRUCTION_THRESHOLD = 0.102
 BLANK_STD = 0.02
 
 
@@ -151,16 +151,27 @@ def project(bundle: dict, pixels: np.ndarray) -> np.ndarray:
     return bundle["pca"].transform(scaled)
 
 
-def nearest_training_distance(bundle: dict, projected: np.ndarray) -> np.ndarray:
-    """Euclidean distance in PCA space to the closest training face.
+def nearest_training_face(bundle: dict, projected: np.ndarray):
+    """Distance in PCA space to the closest of the 320 training faces, and its row.
 
-    Used as the "does this look like an Olivetti face at all" signal. It is a
-    blunt instrument - a real webcam photo sits further out than any test image
-    - so it only ever produces a warning, never a silent rejection.
+    This is the primary "is this one of the 40 people" signal. Unlike a model's
+    probability it keeps growing as the image moves away from the training
+    cloud, so it can reject a stranger that every classifier still names with
+    confidence. The threshold it is compared against is calibrated on the
+    training set alone (see ``calibrate_thresholds``).
+
+    Returns (distance, index) arrays; index points into ``bundle["y_train"]``.
     """
     train_pca = bundle["train_pca"]
     diff = projected[:, None, :] - train_pca[None, :, :]
-    return np.sqrt((diff**2).sum(-1)).min(axis=1)
+    dist = np.sqrt((diff**2).sum(-1))
+    idx = dist.argmin(axis=1)
+    return dist[np.arange(len(dist)), idx], idx
+
+
+def nearest_training_distance(bundle: dict, projected: np.ndarray) -> np.ndarray:
+    """Just the distances from ``nearest_training_face``."""
+    return nearest_training_face(bundle, projected)[0]
 
 
 def reconstruction_error(bundle: dict, pixels: np.ndarray, projected: np.ndarray) -> np.ndarray:
@@ -176,11 +187,18 @@ def reconstruction_error(bundle: dict, pixels: np.ndarray, projected: np.ndarray
 
 
 def predict(bundle: dict, pixels: np.ndarray, model_name: str = "Logistic Regression") -> dict:
-    """Class probabilities plus the K-Means cluster for one uploaded image.
+    """Class probabilities, the K-Means cluster, and an explicit verdict.
 
-    Returns a dict with an explicit ``unknown`` verdict instead of always
-    naming a person. The original app.py returned "person 5, 100%" for a
-    blank white image; this one says it does not recognise the input.
+    The verdict comes from two measurements, not from the model's probability:
+
+    * the distance in PCA space to the nearest of the 320 training faces;
+    * the reconstruction residual, how badly the 80 components rebuild the
+      image.
+
+    Both are compared with limits calibrated on the training set only. The
+    model's own confidence is returned for display, and is what the results
+    table is built from, but it is not a gate: with KNN k = 2 it is 1.0 for a
+    photo of anyone, which is the bug this guard exists to fix.
     """
     if model_name not in bundle["models"]:
         raise KeyError(f"Unknown model {model_name!r}")
@@ -199,20 +217,28 @@ def predict(bundle: dict, pixels: np.ndarray, model_name: str = "Logistic Regres
     top = [(int(model.classes_[i]), float(proba[i])) for i in order[:3]]
 
     confidence = float(proba[classes.index(label)])
-    distance = float(nearest_training_distance(bundle, projected)[0])
+    distances, nearest = nearest_training_face(bundle, projected)
+    distance, nearest_index = float(distances[0]), int(nearest[0])
     residual = float(reconstruction_error(bundle, pixels, projected)[0])
 
-    threshold = bundle["confidence_thresholds"].get(model_name, 0.30)
+    distance_limit = float(bundle.get("distance_threshold", DISTANCE_THRESHOLD))
+    residual_limit = float(bundle.get("reconstruction_threshold", RECONSTRUCTION_THRESHOLD))
+
+    y_train = np.asarray(bundle.get("y_train", []), dtype=int)
+    nearest_person = int(y_train[nearest_index]) if len(y_train) else None
 
     reasons = []
-    if confidence < threshold:
-        reasons.append("low confidence")
+    if distance > distance_limit:
+        reasons.append(
+            f"The nearest training face is {distance:.1f} away, past the "
+            f"{distance_limit:.1f} limit."
+        )
+    if residual > residual_limit:
+        reasons.append(
+            f"The rebuild error is {residual:.3f}, past the {residual_limit:.3f} limit."
+        )
     if float(pixels.std()) < BLANK_STD:
-        reasons.append("almost blank image")
-    if distance > bundle["distance_threshold"]:
-        reasons.append("far from the training faces")
-    if residual > bundle["reconstruction_threshold"]:
-        reasons.append("does not rebuild like a face")
+        reasons.append("The image is almost blank.")
 
     cluster = int(bundle["kmeans"].predict(projected)[0])
     cluster_name = bundle["cluster_to_person"].get(cluster)
@@ -225,9 +251,16 @@ def predict(bundle: dict, pixels: np.ndarray, model_name: str = "Logistic Regres
         "proba": proba,
         "cluster": cluster,
         "cluster_person": cluster_name,
+        # the two measurements the verdict is made from, and their limits
         "distance": distance,
+        "distance_limit": distance_limit,
+        "distance_ok": bool(distance <= distance_limit),
         "residual": residual,
-        "confidence_threshold": threshold,
+        "residual_limit": residual_limit,
+        "residual_ok": bool(residual <= residual_limit),
+        "nearest_index": nearest_index,
+        "nearest_person": nearest_person,
+        "nearest_agrees": bool(nearest_person == label) if nearest_person is not None else None,
         "unknown": bool(reasons),
         "unknown_reasons": reasons,
     }
@@ -237,21 +270,30 @@ def predict(bundle: dict, pixels: np.ndarray, model_name: str = "Logistic Regres
 
 
 def calibrate_thresholds(bundle: dict, X_train: np.ndarray, y_train: np.ndarray) -> dict:
-    """Pick the unknown-detection thresholds from the training set only.
+    """Pick the two rejection limits from the training set only.
 
-    * confidence thresholds: per model, the 2nd percentile of the winning class
-      probability on its own correct cross-validated predictions.
-    * distance threshold: 1.6x the 99th percentile of the leave-one-out nearest
-      training distance, which leaves room for a real photo while still
-      catching blank or non-face inputs.
+    No test image and no uploaded image is used to choose them, so the test
+    score in the results table stays an honest number.
+
+    * distance limit: the largest leave-one-out nearest-face distance among the
+      320 training faces. Inside the training cloud no face is further than
+      that from its nearest neighbour, so the limit is exactly the edge of the
+      cloud the scaler and PCA were fitted to. A photo outside it is not a
+      photograph of one of the 40 people as this pipeline sees them.
+    * residual limit: twice the largest reconstruction error any training face
+      produced. It catches inputs that are not faces at all (noise, text, a
+      checkerboard), which can still land close to a training face in the 80
+      components but cannot be rebuilt from them.
+
+    Confidence thresholds are still recorded, because the README quotes them,
+    but nothing gates on them any more: see ``predict``.
     """
     from sklearn.model_selection import StratifiedKFold, cross_val_predict
 
     projected = bundle["train_pca"]
 
-    # One threshold per model: the 2nd percentile of the winning probability on
-    # its own correct cross-validated predictions, so each model is only allowed
-    # to reject answers that are unusual for itself.
+    # Kept for the report only: how sure each model is on its own correct
+    # cross-validated predictions.
     cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
     confidence_thresholds, detail = {}, {}
     for name, model in bundle["models"].items():
@@ -263,22 +305,25 @@ def calibrate_thresholds(bundle: dict, X_train: np.ndarray, y_train: np.ndarray)
         confidence_thresholds[name] = round(p2, 3)
         detail[name] = {"cv_accuracy": float(right.mean() * 100), "p2": p2}
 
-    # leave-one-out nearest neighbour distance on the training set
+    # leave-one-out nearest-face distance on the training set
     diff = projected[:, None, :] - projected[None, :, :]
     dist = np.sqrt((diff**2).sum(-1))
     np.fill_diagonal(dist, np.inf)
     loo = dist.min(axis=1)
-    distance_threshold = float(round(np.percentile(loo, 99) * 1.6, 1))
+    distance_threshold = float(round(float(loo.max()), 1))
 
     residuals = reconstruction_error(bundle, X_train, projected)
-    reconstruction_threshold = float(round(max(0.12, np.percentile(residuals, 99) * 4), 3))
+    reconstruction_threshold = float(round(2.0 * float(residuals.max()), 3))
 
     return {
+        "y_train": np.asarray(y_train),
         "confidence_thresholds": confidence_thresholds,
         "confidence_detail": detail,
         "distance_threshold": distance_threshold,
         "reconstruction_threshold": reconstruction_threshold,
         "cv_confidence_p2": float(np.percentile(conf, 2)),
+        "loo_distance_max": float(loo.max()),
         "loo_distance_p99": float(np.percentile(loo, 99)),
+        "train_residual_max": float(residuals.max()),
         "train_residual_p99": float(np.percentile(residuals, 99)),
     }
