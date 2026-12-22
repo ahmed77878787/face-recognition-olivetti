@@ -208,7 +208,6 @@ def main():
         "n_components": n_components,
         "chosen": chosen,
         "cv_best_model": cv_best,
-        "confidence_thresholds": dict(P.CONFIDENCE_THRESHOLDS),
         "distance_threshold": P.DISTANCE_THRESHOLD,
         "reconstruction_threshold": P.RECONSTRUCTION_THRESHOLD,
         "metrics": {"results": results.to_dict(orient="records"),
