@@ -1,0 +1,5 @@
+Model,Accuracy,Precision,Recall,F1
+SVM (RBF),97.5,98.33,97.5,97.33
+KNN,92.5,93.5,92.5,91.6
+Gaussian NB,95.0,97.08,95.0,94.83
+Logistic Regression,97.5,98.33,97.5,97.33
