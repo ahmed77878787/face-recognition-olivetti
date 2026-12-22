@@ -7,3 +7,7 @@ pandas==2.3.3
 matplotlib==3.9.2
 pillow==10.4.0
 streamlit==1.39.0
+# Charts: Streamlit's chart elements go through Altair and pyarrow. pyarrow 27
+# (what pip picks by default) refuses NumPy 1.x, which the pins above require.
+altair==5.5.0
+pyarrow==17.0.0

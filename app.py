@@ -263,7 +263,9 @@ with tab_predict:
 
             c1, c2 = st.columns([1, 1])
             with c1:
-                st.image(uploaded, caption="Uploaded", use_container_width=True)
+                # use_container_width only exists from Streamlit 1.41; the pinned
+                # 1.39 build here takes use_column_width for the same effect.
+                st.image(uploaded, caption="Uploaded", use_column_width=True)
             with c2:
                 st.image(gray, caption="What the model sees", width=160)
 
