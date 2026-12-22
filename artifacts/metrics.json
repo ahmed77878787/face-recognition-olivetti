@@ -1915,10 +1915,12 @@
         "p2": 0.5176095984684447
       }
     },
-    "distance": 92.7,
-    "reconstruction": 0.196,
+    "distance": 61.8,
+    "reconstruction": 0.102,
     "cv_confidence_p2": 0.5176,
+    "loo_distance_max": 61.75,
     "loo_distance_p99": 57.93,
+    "train_residual_max": 0.0508,
     "train_residual_p99": 0.049
   }
 }
